@@ -1,0 +1,27 @@
+# Personal media, derived previews and private recipes never belong in Git.
+*.jpg
+*.jpeg
+*.heic
+*.heif
+*.png
+*.webp
+*.gif
+*.tif
+*.tiff
+*.dng
+*.raw
+*.mp4
+*.mov
+*.m4v
+*.wav
+*.m4a
+*.zip
+photos/
+output/
+recipes/
+.omx/
+.venv/
+.env*
+.DS_Store
+__pycache__/
+*.pyc
