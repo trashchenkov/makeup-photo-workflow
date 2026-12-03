@@ -19,6 +19,7 @@
 photos/
 output/
 recipes/
+styles/
 .omx/
 .venv/
 .env*

@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+import shutil
 import tempfile
 
 import numpy as np
@@ -44,21 +45,30 @@ def sheen_mask(raw, mask, span, lm):
     return Image.fromarray(np.uint8(val*255+.5))
 
 
-def render(source, dest, smooth_amount=1., sheen_amount=1.):
+class NoUsableFace(ValueError):
+    """No single face has landmarks reliable enough for skin retouching."""
+
+
+def render(source, dest, smooth_amount=1., sheen_amount=1., *,
+           detector=None, person_matte=None):
     with tempfile.TemporaryDirectory(prefix='skin-v2-') as temporary:
         t = Path(temporary)
-        detector = t/'vision'
-        run('swiftc','-O',HERE/'vision.swift','-o',detector)
+        if detector is None:
+            detector = t/'vision'
+            run('swiftc','-O',HERE/'vision.swift','-o',detector)
         run('sips','-M',SRGB,'relative','-s','format','png',source,'--out',t/'source.png',
             capture_output=True)
         src = t/'oriented.png'
         magick(t/'source.png','-auto-orient','-strip',src)
         magick(src,'-resize','1600x1600>',t/'thumb.png')
         raw = rgb(t/'thumb.png')
-        result = json.loads(run(detector,t/'thumb.png',t/'person.pgm',capture_output=True).stdout)
+        matte = t/'person.pgm'
+        result = json.loads(run(detector,t/'thumb.png',matte,capture_output=True).stdout)
+        if person_matte is not None and matte.is_file():
+            shutil.copyfile(matte,person_matte)
         mask,span = skin_mask(raw,result,extended_forehead=True)
         if mask is None or not mask.getbbox():
-            raise ValueError('Нет одного уверенно найденного лица; ретушь не применена.')
+            raise NoUsableFace('Нет одного уверенно найденного лица; ретушь кожи пропущена.')
         with Image.open(src) as im:
             w,h=im.size
         ratio=w/mask.width
