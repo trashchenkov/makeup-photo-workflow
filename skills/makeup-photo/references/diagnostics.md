@@ -1,21 +1,21 @@
 # Диагностические команды
 
-Для обычной работы запускайте только пакетную команду из [главного README](../README.md). Ниже — настройка и диагностика отдельных этапов. Команды запускаются на macOS и Linux после установки по инструкции для [macOS](../README.md#macos) или [Linux](../README.md#linux). Решения по кадру описаны в [скилле всего процесса](../skills/makeup-photo/SKILL.md). Пути ниже условные; фотографии, таблицы цвета и разметка подготавливаются локально. Выходная папка должна быть новой.
+Для обычной работы нужна только пакетная команда из [скилла](../SKILL.md). Диагностика отдельных этапов работает на macOS и Linux после [установки](install.md). Запускайте из папки со `SKILL.md`; пути к фото и результатам ниже условные. Выходная папка должна быть новой.
 
 ## Кожа, цвет и референс
 
 ```bash
 # Два промежуточных результата: выравнивание и выравнивание с сиянием
-python автообработка/ретушь_v2.py photos/original.jpg output/skin-passes \
+python scripts/ретушь_v2.py photos/original.jpg output/skin-passes \
   --smooth .80 --sheen .76
 
 # Приближение одного стиля по двум экспортам одного кадра
 mkdir -p output
-python автообработка/подобрать_цвет.py photos/after-skin.jpg \
+python scripts/подобрать_цвет.py photos/after-skin.jpg \
   photos/after-lightroom.jpg output/look.hald.png
 
 # Наша последовательность: исходник → кожа → выбранный цвет
-python автообработка/портрет.py photos/original.jpg output/full \
+python scripts/портрет.py photos/original.jpg output/full \
   --lut output/look.hald.png --reference photos/final.jpg
 ```
 
@@ -24,7 +24,7 @@ python автообработка/портрет.py photos/original.jpg output/f
 ## Локальный финиш
 
 ```bash
-python автообработка/портрет.py photos/after-lightroom.jpg output/finish \
+python scripts/портрет.py photos/after-lightroom.jpg output/finish \
   --start lightroom --finish-kind local --finish-config recipes/portrait.json \
   --original photos/original.jpg --reference photos/final.jpg
 ```
@@ -39,10 +39,10 @@ python автообработка/портрет.py photos/after-lightroom.jpg o
 ## Мелкие точки на тёмном фоне
 
 ```bash
-python автообработка/обработать.py run --lut output/look.hald.png \
+python scripts/обработать.py run --lut output/look.hald.png \
   output/spot-review photos/original.jpg
 # Только после просмотра пронумерованного превью:
-python автообработка/обработать.py finish output/spot-review original:1
+python scripts/обработать.py finish output/spot-review original:1
 ```
 
 Этот отдельный пилот использует более раннюю мягкую ретушь. На вход — неокрашенный исходник: код применит явный LUT. На сложном фоне возможны пропуски и лишние кандидаты; автоматически ничего не удаляется.
@@ -50,7 +50,7 @@ python автообработка/обработать.py finish output/spot-rev
 ## Тесты
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s автообработка -p 'test*.py'
+PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s scripts -p 'test*.py'
 ```
 
 Тестовые изображения создаются синтетически, материалы съёмок не нужны.

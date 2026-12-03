@@ -112,14 +112,14 @@ class LinuxVision:
             if not model_matches(path, checksum):
                 raise ValueError(
                     f'Модель не установлена или повреждена: {path}. '
-                    'Выполните python3 автообработка/vision_linux.py setup.'
+                    'Выполните python3 scripts/vision_linux.py setup.'
                 )
         try:
             import mediapipe as mp
         except (ImportError, OSError) as exc:
             raise ValueError(
-                'MediaPipe не запустился. Установите пакеты для Linux из README '
-                f'и автообработка/requirements-linux.txt: {exc}'
+                'MediaPipe не запустился. Установите пакеты для Linux из references/install.md '
+                f'и scripts/requirements-linux.txt: {exc}'
             ) from exc
         self.mp = mp
         vision = mp.tasks.vision

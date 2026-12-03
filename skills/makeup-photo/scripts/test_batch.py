@@ -11,6 +11,14 @@ from PIL import Image, ImageCms
 import пакет as batch
 
 
+class PackagedStyleTests(unittest.TestCase):
+    def test_studio_can_be_loaded_from_the_skill_directory(self):
+        styles = Path(batch.__file__).resolve().parents[1] / 'assets' / 'styles'
+        studio = batch.load_style(styles / 'studio.json')
+        self.assertEqual(studio['lut'], styles / 'studio.hald.png')
+        self.assertTrue(studio['name'].startswith('Студия'))
+
+
 class BatchTests(unittest.TestCase):
     icc = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
 

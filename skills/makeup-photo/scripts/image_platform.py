@@ -50,7 +50,7 @@ def _decode_heic(source, dest, profile):
     try:
         from pillow_heif import open_heif
     except ImportError as exc:
-        raise OSError('Для HEIC установите Python-зависимости из requirements-linux.txt.') from exc
+        raise OSError('Для HEIC установите Python-зависимости из scripts/requirements-linux.txt.') from exc
 
     try:
         # Use the primary image with HEIF rotation applied by libheif, not the

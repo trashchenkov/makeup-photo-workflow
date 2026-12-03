@@ -20,6 +20,11 @@ photos/
 output/
 recipes/
 styles/
+# Only the explicitly shared sample style belongs in the public skill.
+!/skills/makeup-photo/assets/styles/
+/skills/makeup-photo/assets/styles/*
+!/skills/makeup-photo/assets/styles/studio.json
+!/skills/makeup-photo/assets/styles/studio.hald.png
 .omx/
 .venv/
 .env*
