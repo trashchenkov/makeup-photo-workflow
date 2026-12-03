@@ -12,7 +12,9 @@ import unicodedata
 
 from PIL import Image
 
-from обработать import HERE, candidates, encode, magick, preview, rgb, run
+from image_platform import magick_command, srgb_profile
+from vision_backend import open_detector
+from обработать import candidates, encode, magick, preview, rgb, run
 from портрет import SUPPORTS, normalized_jpeg
 from ретушь_v2 import NoUsableFace, render as render_skin
 
@@ -184,10 +186,10 @@ def run_batch(input_dir, output_dir, profile_path):
     style = load_style(profile_path)
     images = select_images(input_dir, output_dir, style['lut'])
     report = {'style': style['name'], 'summary': dict.fromkeys(('ok', 'review', 'error'), 0), 'frames': []}
-    # Compile once, and fail before creating a result directory if the toolchain is missing.
-    with tempfile.TemporaryDirectory(prefix='portrait-series-') as compiled:
-        detector = Path(compiled) / 'vision'
-        run('swiftc', '-O', HERE / 'vision.swift', '-o', detector, capture_output=True)
+    # Check the toolchain and load one detector before publishing results.
+    run(magick_command()[0], '-version', capture_output=True)
+    srgb_profile()
+    with tempfile.TemporaryDirectory(prefix='portrait-series-') as compiled, open_detector(Path(compiled)) as detector:
         output_dir.mkdir(parents=True, exist_ok=False)
         (output_dir / 'готовые').mkdir()
         for source in images:

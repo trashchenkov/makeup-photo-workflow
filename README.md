@@ -6,15 +6,37 @@
 
 ## Установка
 
-Код обработки работает **локально на macOS**: нужны `sips`, Apple Vision, Xcode Command Line Tools (`swiftc`) и ImageMagick 7 (`magick`). Универсальный формат скилла не означает, что текущий код работает на Windows или Linux.
+Одна и та же команда работает на **macOS и Linux**; Windows не проверяли. Профиль стиля (JSON и указанный в нём PNG) можно перенести между машинами, сохранив их относительное расположение.
 
 ```bash
 git clone https://github.com/trashchenkov/makeup-photo-workflow.git
 cd makeup-photo-workflow
+```
+
+### macOS
+
+Нужны Xcode Command Line Tools (`swiftc`), ImageMagick 7 (`magick`) и системный Apple Vision. Установка моделей не нужна.
+
+```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install Pillow NumPy SciPy
 ```
+
+### Linux
+
+Debian 12 / Ubuntu 24.04, 64-битные x86-64 или ARM64. GPU не нужен. HEIC читает `pillow-heif`; отдельный HEIC-плагин для ImageMagick не требуется.
+
+```bash
+sudo apt update
+sudo apt install python3 python3-venv imagemagick fonts-dejavu-core libgl1 libegl1 libgles2 libglib2.0-0 libportaudio2 ca-certificates
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r автообработка/requirements-linux.txt
+python автообработка/vision_linux.py setup
+```
+
+`setup` скачивает три модели MediaPipe, проверяет их и сохраняет в `~/.cache/makeup-photo/models` (можно задать `MAKEUP_MODELS_DIR`). Сеть нужна для установки, не для обработки. Фотографии обрабатываются на компьютере. По [документации MediaPipe](https://developers.google.com/edge/mediapipe/solutions/privacy), библиотека может отправлять метрики использования, но не изображения. Если исходящие подключения запрещены, после установки запускайте без сети. На Linux модель построения масок другая, поэтому на сложных ракурсах результат и число кадров для проверки могут отличаться от macOS.
 
 ## Обычный запуск
 

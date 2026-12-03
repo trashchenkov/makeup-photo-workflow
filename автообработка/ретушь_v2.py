@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Two independent, local skin passes. Does not apply the color preset."""
 import argparse
-import json
+from contextlib import nullcontext
 from pathlib import Path
 import shutil
 import tempfile
@@ -10,7 +10,9 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import gaussian_filter
 
-from обработать import HERE, SRGB, encode, luminance, magick, rgb, run, skin_mask, smoothstep
+from image_platform import decode_png
+from vision_backend import open_detector
+from обработать import encode, luminance, magick, rgb, skin_mask, smoothstep
 
 
 def sheen_mask(raw, mask, span, lm):
@@ -53,17 +55,14 @@ def render(source, dest, smooth_amount=1., sheen_amount=1., *,
            detector=None, person_matte=None):
     with tempfile.TemporaryDirectory(prefix='skin-v2-') as temporary:
         t = Path(temporary)
-        if detector is None:
-            detector = t/'vision'
-            run('swiftc','-O',HERE/'vision.swift','-o',detector)
-        run('sips','-M',SRGB,'relative','-s','format','png',source,'--out',t/'source.png',
-            capture_output=True)
+        decode_png(source,t/'source.png')
         src = t/'oriented.png'
         magick(t/'source.png','-auto-orient','-strip',src)
         magick(src,'-resize','1600x1600>',t/'thumb.png')
         raw = rgb(t/'thumb.png')
         matte = t/'person.pgm'
-        result = json.loads(run(detector,t/'thumb.png',matte,capture_output=True).stdout)
+        with (open_detector(t) if detector is None else nullcontext(detector)) as detect:
+            result = detect(t/'thumb.png', matte)
         if person_matte is not None and matte.is_file():
             shutil.copyfile(matte,person_matte)
         mask,span = skin_mask(raw,result,extended_forehead=True)

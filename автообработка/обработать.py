@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local macOS batch pilot: skin + color, then reviewable background cleanup."""
+"""Local batch pilot: skin + color, then reviewable background cleanup."""
 import argparse
 import json
 from pathlib import Path
@@ -11,9 +11,8 @@ import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage as ndi
 
-HERE = Path(__file__).resolve().parent
-SRGB = '/System/Library/ColorSync/Profiles/sRGB Profile.icc'
-FONT = '/System/Library/Fonts/Supplemental/Arial.ttf'
+from image_platform import decode_png, font_name, magick_command, srgb_profile
+from vision_backend import open_detector
 
 
 def run(*args, **kw):
@@ -21,11 +20,11 @@ def run(*args, **kw):
 
 
 def magick(*args):
-    run('magick', '-limit', 'thread', '4', *args)
+    run(*magick_command(*args))
 
 
 def encode(input_path, output_path, *args):
-    magick(input_path, *args, '-strip', '-profile', SRGB,
+    magick(input_path, *args, '-strip', '-profile', srgb_profile(),
            '-sampling-factor', '4:4:4', '-quality', '96', output_path)
 
 
@@ -177,7 +176,7 @@ def preview(source, output, points):
         r = max(p['radius']+6,14)
         draw.extend([f'circle {x},{y} {x+r:.2f},{y}', f"text {x+r+4:.2f},{y+5} '{i}'"])
     cmd = ['-fill', 'none', '-stroke', '#41f0ff', '-strokewidth', '2',
-           '-font', FONT, '-pointsize', '24', '-draw', ' '.join(draw)] if draw else []
+           '-font', font_name(), '-pointsize', '24', '-draw', ' '.join(draw)] if draw else []
     encode(source,output,*cmd)
 
 
@@ -193,24 +192,19 @@ def batch(target, inputs, strength, keep_stages, lut):
     if keep_stages:
         (target/'до_цвета').mkdir()
     report = {}
-    with tempfile.TemporaryDirectory(prefix='portrait-batch-') as tmp:
-        tmp = Path(tmp)
-        detector = tmp/'vision'
-        run('swiftc','-O',HERE/'vision.swift','-o',detector)
+    with tempfile.TemporaryDirectory(prefix='portrait-batch-') as tmp, open_detector(Path(tmp)) as detect:
         for p in inputs:
             with tempfile.TemporaryDirectory(dir=tmp) as stage:
                 stage = Path(stage)
-                run('sips','-M',SRGB,'relative','-s','format','png',p,
-                    '--out',stage/'sips.png',stdout=subprocess.DEVNULL)
+                decode_png(p,stage/'decoded.png')
                 src = stage/'source.png'
-                magick(stage/'sips.png','-auto-orient','-strip',src)
+                magick(stage/'decoded.png','-auto-orient','-strip',src)
                 analysed = stage/'analysis.png'
                 magick(src,'-resize','1600x1600>','-strip',analysed)
                 full_size = Image.open(src).size
                 data = rgb(analysed)
                 matte = stage/'person.pgm'
-                result = run(detector,analysed,matte,capture_output=True)
-                detected = json.loads(result.stdout)
+                detected = detect(analysed, matte)
                 mask, span = skin_mask(data, detected)
                 skin = mask is not None and mask.getbbox() is not None and strength>0
                 image = soften(src,mask,span,*full_size,strength,stage) if skin else src

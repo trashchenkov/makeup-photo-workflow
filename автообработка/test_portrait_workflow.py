@@ -132,7 +132,11 @@ class PortraitWorkflowTests(unittest.TestCase):
         self.fake_jpeg(source, directory/'03_выравнивание_и_сияние.jpg')
 
     def fake_montage(self, *cmd):
-        self.assertEqual(cmd[:2], ('magick', 'montage'))
+        if Path(cmd[0]).name == 'magick':
+            self.assertEqual(cmd[1], 'montage')
+        else:
+            self.assertEqual(Path(cmd[0]).name, 'montage')
+        self.assertIn('-tile', cmd)
         self.fake_jpeg(self.input, cmd[-1])
 
     def test_color_without_explicit_lut_is_skipped_and_reference_stays_separate(self):

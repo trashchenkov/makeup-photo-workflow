@@ -1,4 +1,4 @@
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
@@ -128,6 +128,9 @@ class BatchTests(unittest.TestCase):
 
         with (
             patch.object(batch, 'run') as run,
+            patch.object(batch, 'magick_command', side_effect=lambda *args: ['imagemagick', *args]),
+            patch.object(batch, 'srgb_profile'),
+            patch.object(batch, 'open_detector', return_value=nullcontext(skin)) as open_detector,
             patch.object(batch, 'render_skin', side_effect=skin) as retouch,
             patch.object(batch, 'normalized_jpeg', side_effect=self.fake_jpeg) as normalize,
             patch.object(batch, 'encode', side_effect=self.fake_jpeg) as encode,
@@ -138,7 +141,9 @@ class BatchTests(unittest.TestCase):
             code = self.run_batch()
 
         self.assertEqual(code, 1)
-        self.assertEqual([c.args[0] for c in run.call_args_list], ['swiftc'])
+        run.assert_called_once_with('imagemagick', '-version', capture_output=True)
+        open_detector.assert_called_once()
+        self.assertTrue(all(c.kwargs['detector'] is skin for c in retouch.call_args_list))
         self.assertEqual({c.args[0].name for c in retouch.call_args_list},
                          {'portrait.jpg', good.name, no_face.name, bad.name})
         self.assertEqual(retouch.call_count, 4)

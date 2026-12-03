@@ -8,7 +8,8 @@ import tempfile
 from PIL import Image, ImageDraw, ImageFilter
 import numpy as np
 
-from обработать import SRGB, encode, magick, run, smoothstep
+from image_platform import decode_png
+from обработать import encode, magick, smoothstep
 
 
 def localized(src, mask, width, height, operation, temp, name):
@@ -62,8 +63,7 @@ def make_masks(config):
 def render(source,config,output):
     with tempfile.TemporaryDirectory(prefix='local-finish-') as tmp:
         t=Path(tmp)
-        run('sips','-M',SRGB,'relative','-s','format','png',source,'--out',t/'image.png',
-            capture_output=True)
+        decode_png(source,t/'image.png')
         src=t/'source.png'
         magick(t/'image.png','-auto-orient','-strip',src)
         with Image.open(src) as im:

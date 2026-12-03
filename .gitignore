@@ -26,3 +26,6 @@ styles/
 .DS_Store
 __pycache__/
 *.pyc
+# Downloaded Linux detector assets.
+*.task
+*.tflite

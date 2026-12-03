@@ -1,0 +1,5 @@
+mediapipe==1.2.3
+numpy
+Pillow
+scipy
+pillow-heif==1.9.0

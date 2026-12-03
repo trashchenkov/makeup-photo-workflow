@@ -8,12 +8,12 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import gaussian_filter
 
-from обработать import SRGB, magick, run
+from image_platform import decode_png
+from обработать import magick
 
 
 def sample(path, tmp):
-    run('sips','-M',SRGB,'relative','-s','format','png',path,'--out',tmp/'converted.png',
-        capture_output=True)
+    decode_png(path,tmp/'converted.png')
     magick(tmp/'converted.png','-auto-orient','-resize','1080x1080>','-strip',tmp/'normalized.png')
     with Image.open(tmp/'normalized.png') as im:
         return np.array(im.convert('RGB'),dtype=np.float32)/255

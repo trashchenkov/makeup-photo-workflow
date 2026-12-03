@@ -10,7 +10,8 @@ import numpy as np
 from scipy.ndimage import distance_transform_edt
 from scipy.interpolate import PchipInterpolator
 
-from обработать import SRGB, encode, luminance, magick, rgb, run, smoothstep
+from image_platform import decode_png
+from обработать import encode, luminance, magick, rgb, smoothstep
 from финиш import localized
 
 
@@ -88,8 +89,7 @@ def extend_section(source, width,height, canvas, bounds, rim_points, shoulder, p
 def render(source,config,output):
     with tempfile.TemporaryDirectory(prefix='body-tone-background-') as tmp:
         t=Path(tmp)
-        run('sips','-M',SRGB,'relative','-s','format','png',source,'--out', t/'input.png',
-            capture_output=True)
+        decode_png(source,t/'input.png')
         src=t/'source.png'
         magick(t/'input.png','-auto-orient','-strip',src)
         with Image.open(src) as im:

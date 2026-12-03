@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Собрать проверяемую цепочку портретной обработки на macOS."""
+"""Собрать проверяемую цепочку портретной обработки."""
 import argparse
 import json
 from pathlib import Path
@@ -9,7 +9,8 @@ import tempfile
 
 from PIL import Image
 
-from обработать import FONT, SRGB, encode, run
+from image_platform import decode_png, font_name, magick_command
+from обработать import encode, run
 from ретушь_v2 import render as render_skin
 from финиш import render as render_local
 from тон_и_фон import render as render_tone_background
@@ -86,7 +87,7 @@ def validate(args):
 
 def normalized_jpeg(source, dest, t):
     png = t/'normalized-input.png'
-    run('sips','-M',SRGB,'relative','-s','format','png',source,'--out',png,capture_output=True)
+    decode_png(source,png)
     encode(png,dest,'-auto-orient')
 
 
@@ -154,9 +155,9 @@ def assemble(args, config, directory):
         cmds = [item for step in steps for item in
                 ('-label', step['file'][:2]+' · '+step['label'],published/step['file'])]
         grid = directory/'grid.miff'
-        run('magick','montage','-limit','thread','4','-font',FONT,'-pointsize','33',
+        run(*magick_command('montage','-font',font_name(),'-pointsize','33',
             '-background','#232323','-fill','#f4f4f4',*cmds,'-tile',f'{len(steps)}x1',
-            '-geometry','810x1440+12+10',grid)
+            '-geometry','810x1440+12+10',grid))
         encode(grid,published/'сравнение_в_ряд.jpg')
     report = {
         'input':str(args.input.resolve()), 'start':args.start, 'size':list(size),
