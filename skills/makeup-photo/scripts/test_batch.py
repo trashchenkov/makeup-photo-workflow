@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PIL import Image, ImageCms
 
@@ -46,9 +46,164 @@ class BatchTests(unittest.TestCase):
                 status = exc.code
         return 0 if status is None else status
 
-    def run_batch(self, *, output=None, profile=None):
+    def run_batch(self, *options, output=None, profile=None):
         return self.cli('run', self.inputs, self.output if output is None else output,
-                        '--style', self.profile if profile is None else profile)
+                        '--style', self.profile if profile is None else profile, *options)
+
+    @staticmethod
+    def metrics(landmarks, **overrides):
+        return {
+            'face_count': landmarks['face_count'], 'landmarks': landmarks,
+            'mask_peak': .95, 'mask_mean': .43, 'active_fraction': .64, 'strong_fraction': .33,
+            **overrides,
+        }
+
+    def sample(self, source=None, *options):
+        return self.cli('sample', source or self.inputs/'portrait.jpg', self.output,
+                        '--style', self.profile, *options)
+
+    def report(self):
+        return json.loads((self.output/'отчёт.json').read_text(encoding='utf-8'))
+
+    def test_skin_report_flags_weak_masks_without_exposing_landmarks(self):
+        style = {'smooth': .80, 'sheen': .76}
+        normal = self.metrics({'face_count': 1})
+        weak = dict(normal, mask_peak=.20)
+        sparse = dict(normal, mask_mean=.02, strong_fraction=.005)
+        for data, expected, warning in ((normal, 'applied', None),
+                                        (weak, 'weak-mask', batch.WEAK_MASK),
+                                        (sparse, 'weak-mask', batch.WEAK_MASK)):
+            with self.subTest(expected=expected, parameters=data):
+                metrics, reason = batch.describe_skin(data, 'texture', style, None)
+                self.assertEqual((metrics['status'], reason), (expected, warning))
+                self.assertEqual(metrics['mode'], 'texture')
+                self.assertEqual(metrics['face_count'], 1)
+                self.assertNotIn('landmarks', metrics)
+        metrics, reason = batch.describe_skin(normal, 'classic', {'smooth': 0, 'sheen': 0}, None)
+        self.assertEqual((metrics['status'], reason), ('disabled', None))
+
+    def test_sample_compare_keeps_one_detection_and_separates_skin_from_color(self):
+        source = self.inputs/'portrait.jpg'
+        before = source.read_bytes(), self.profile.read_bytes(), self.lut.read_bytes()
+        points = {'face_count': 1}
+        detector = Mock(return_value=points)
+
+        def skin(input_file, target, *_amounts, detector, person_matte, skin_mode):
+            self.assertEqual(input_file, source)
+            self.assertIs(detector(input_file, person_matte), points)
+            target.mkdir()
+            self.fake_jpeg(input_file, target/'01_исходник.jpg')
+            self.photo(target/'03_выравнивание_и_сияние.jpg',
+                       color='green' if skin_mode == 'classic' else 'blue')
+            return self.metrics(points)
+
+        def proof(stages, output, landmarks):
+            self.assertIs(landmarks, points)
+            self.assertEqual([x[0] for x in stages], [
+                'Исходник', 'Кожа · classic', 'Кожа · texture', 'Цвет · classic', 'Цвет · texture',
+            ])
+            saved = output/'сравнение.jpg'
+            self.fake_jpeg(stages[0][1], saved)
+            return {'overall': saved.name}
+
+        with (
+            patch.object(batch, 'prepared_detector', return_value=nullcontext(detector)) as prepare,
+            patch.object(batch, 'render_skin', side_effect=skin) as retouch,
+            patch.object(batch, 'encode', side_effect=self.fake_jpeg) as encode,
+            patch.object(batch, 'save_preview', side_effect=proof) as preview,
+        ):
+            self.assertEqual(self.sample(source, '--skin-mode', 'compare'), 0)
+        prepare.assert_called_once()
+        detector.assert_called_once()
+        preview.assert_called_once()
+        self.assertEqual([c.kwargs['skin_mode'] for c in retouch.call_args_list],
+                         ['classic', 'texture'])
+        self.assertEqual([c.args[0].name for c in encode.call_args_list],
+                         ['03_выравнивание_и_сияние.jpg'] * 2)
+        self.assertTrue(all(c.args[2:] == (self.lut.resolve(), '-hald-clut')
+                            for c in encode.call_args_list))
+        report = self.report()
+        self.assertEqual(report['previews'], {'overall': 'сравнение.jpg'})
+        self.assertEqual([x['skin']['mode'] for x in report['variants']], ['classic', 'texture'])
+        self.assertTrue((self.output/report['original']).is_file())
+        self.assertTrue((self.output/report['previews']['overall']).is_file())
+        for variant in report['variants']:
+            self.assertEqual(variant['skin']['status'], 'applied')
+            self.assertNotIn('landmarks', variant['skin'])
+            self.assertTrue((self.output/variant['skin_path']).is_file())
+            self.assertTrue((self.output/variant['color_path']).is_file())
+        self.assertEqual(before, (source.read_bytes(), self.profile.read_bytes(), self.lut.read_bytes()))
+
+    def test_sample_compare_without_face_keeps_one_color_and_no_skin_stage(self):
+        source = self.inputs/'portrait.jpg'
+        points = {'face_count': 2}
+        detector = Mock(return_value=points)
+
+        def no_face(input_file, target, *_amounts, detector, person_matte, skin_mode):
+            found = detector(input_file, person_matte)
+            raise batch.NoUsableFace('no reliable landmarks', diagnostics={'landmarks': found, **found})
+
+        def proof(stages, output, landmarks):
+            self.assertIsNone(landmarks)
+            self.assertEqual([stage[0] for stage in stages], ['Исходник', 'Цвет · без ретуши кожи'])
+            saved = output/'сравнение.jpg'
+            self.fake_jpeg(stages[0][1], saved)
+            return {'overall': saved.name}
+
+        with (
+            patch.object(batch, 'prepared_detector', return_value=nullcontext(detector)),
+            patch.object(batch, 'render_skin', side_effect=no_face),
+            patch.object(batch, 'normalized_jpeg', side_effect=self.fake_jpeg),
+            patch.object(batch, 'encode', side_effect=self.fake_jpeg) as encode,
+            patch.object(batch, 'save_preview', side_effect=proof),
+        ):
+            self.assertEqual(self.sample(source, '--skin-mode', 'compare'), 0)
+        detector.assert_called_once()
+        encode.assert_called_once()
+        classic, texture = self.report()['variants']
+        self.assertEqual(classic['color_path'], texture['color_path'])
+        self.assertIsNone(classic['skin_path'])
+        self.assertIsNone(texture['skin_path'])
+        self.assertEqual(classic['skin']['status'], 'skipped')
+        self.assertEqual(texture['skin']['status'], 'skipped')
+        self.assertEqual(classic['skin']['face_count'], 2)
+        self.assertTrue((self.output/classic['color_path']).is_file())
+        self.assertEqual(len(list((self.output/'этапы').iterdir())), 2)
+
+    def test_sample_rejects_style_lut_and_preserves_existing_output(self):
+        with patch.object(batch, 'prepared_detector') as prepare:
+            self.assertEqual(self.sample(self.lut), 2)
+            self.assertFalse(self.output.exists())
+            self.output.mkdir()
+            marker = self.output/'existing.txt'
+            marker.write_text('keep', encoding='utf-8')
+            self.assertEqual(self.sample(), 2)
+            self.assertEqual(list(self.output.iterdir()), [marker])
+            self.assertEqual(marker.read_text(encoding='utf-8'), 'keep')
+            prepare.assert_not_called()
+
+    def test_batch_uses_selected_texture_and_reports_weak_mask(self):
+        def skin(source, output, *_amounts, **kwargs):
+            output.mkdir()
+            self.fake_jpeg(source, output/'03_выравнивание_и_сияние.jpg')
+            return self.metrics({'face_count': 1}, mask_peak=.20)
+
+        with (
+            patch.object(batch, 'prepared_detector', return_value=nullcontext(Mock())),
+            patch.object(batch, 'render_skin', side_effect=skin) as retouch,
+            patch.object(batch, 'encode', side_effect=self.fake_jpeg),
+            patch.object(batch, 'add_background_review'),
+        ):
+            self.assertEqual(self.run_batch('--skin-mode', 'texture'), 0)
+        self.assertEqual(retouch.call_args.kwargs['skin_mode'], 'texture')
+        report = self.report()
+        self.assertEqual(report['settings']['skin_mode'], 'texture')
+        self.assertEqual(report['summary'], {'ok': 0, 'review': 1, 'error': 0})
+        frame, = report['frames']
+        self.assertEqual(frame['skin']['mode'], 'texture')
+        self.assertEqual(frame['skin']['status'], 'weak-mask')
+        self.assertEqual(frame['reasons'], [batch.WEAK_MASK])
+        self.assertTrue((self.output/frame['result']).is_file())
 
     def test_style_is_required_without_writing_results(self):
         self.assertNotEqual(self.cli('run', self.inputs, self.output), 0)
@@ -152,6 +307,7 @@ class BatchTests(unittest.TestCase):
         run.assert_called_once_with('imagemagick', '-version', capture_output=True)
         open_detector.assert_called_once()
         self.assertTrue(all(c.kwargs['detector'] is skin for c in retouch.call_args_list))
+        self.assertTrue(all(c.kwargs['skin_mode'] == 'classic' for c in retouch.call_args_list))
         self.assertEqual({c.args[0].name for c in retouch.call_args_list},
                          {'portrait.jpg', good.name, no_face.name, bad.name})
         self.assertEqual(retouch.call_count, 4)
@@ -162,6 +318,7 @@ class BatchTests(unittest.TestCase):
                             for call in encode.call_args_list))
         report = json.loads((self.output/'отчёт.json').read_text(encoding='utf-8'))
         self.assertEqual(report['style'], 'Studio')
+        self.assertEqual(report['settings']['skin_mode'], 'classic')
         self.assertEqual(report['summary'], {'ok': 2, 'review': 1, 'error': 1})
         frames = {row['input']: row for row in report['frames']}
         self.assertIsNone(frames[bad.name]['result'])

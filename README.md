@@ -5,7 +5,7 @@
 ## Быстрый старт
 
 ```bash
-git clone https://github.com/trashchenkov/makeup-photo-workflow.git
+git clone --branch experiment/retouch-lab https://github.com/trashchenkov/makeup-photo-workflow.git
 cd makeup-photo-workflow/skills/makeup-photo
 ```
 
@@ -18,6 +18,8 @@ cd makeup-photo-workflow/skills/makeup-photo
 [Настройте окружение Linux и установите модели](skills/makeup-photo/references/install.md#linux) один раз.
 
 ### Запуск
+
+Ветка `experiment/retouch-lab`: [проба с кропами 100% и сравнение двух способов ретуши](skills/makeup-photo/references/experiments.md). Пакетная обработка ниже по умолчанию использует прежний метод.
 
 В активированном окружении запустите из папки скилла:
 

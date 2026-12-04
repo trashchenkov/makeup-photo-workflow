@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Пакетная ретушь кожи и цвет по одному выбранному стилю съёмки."""
 import argparse
+from contextlib import contextmanager
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -16,10 +18,12 @@ from image_platform import magick_command, srgb_profile
 from vision_backend import open_detector
 from обработать import candidates, encode, magick, preview, rgb, run
 from портрет import SUPPORTS, normalized_jpeg
-from ретушь_v2 import NoUsableFace, render as render_skin
+from ретушь_v2 import SKIN_MODES, NoUsableFace, render as render_skin
+from review_preview import save_preview
 
 
 FRAME_ERRORS = (OSError, ValueError, subprocess.CalledProcessError)
+WEAK_MASK = 'Маска кожи слабая: эффект может быть почти незаметен. Проверьте кадр при 100%.'
 
 
 def validate_lut(path):
@@ -148,27 +152,64 @@ def add_background_review(staged_jpeg, matte, work, output_dir, result_name, fra
         frame['reasons'].append(f'Не удалось проверить фон: {error_detail(exc)}')
 
 
-def process_frame(source, style, detector, work, output_dir):
-    frame = {'input': source.name, 'status': 'ok', 'result': None, 'reasons': [], 'preview': None}
+def describe_skin(details, mode, style, reason):
+    details = details or {}
+    status = 'applied' if details else 'unknown'
+    if reason:
+        status = 'skipped'
+    elif not (style['smooth'] or style['sheen']):
+        status = 'disabled'
+    elif details and (details['mask_peak'] < .25 or (
+            details['mask_mean'] < .03 and details['strong_fraction'] < .01)):
+        status = 'weak-mask'
+        reason = WEAK_MASK
+    keys = ('face_count', 'mask_peak', 'mask_mean', 'active_fraction', 'strong_fraction')
+    return {
+        'mode': mode,
+        'status': status,
+        **{key: details.get(key) for key in keys},
+    }, reason
+
+
+def render_stages(source, style, detector, work, skin_mode):
+    matte = work / 'person.pgm'
+    skin_dir = work / 'skin'
+    try:
+        details = render_skin(source, skin_dir, style['smooth'], style['sheen'],
+                              detector=detector, person_matte=matte, skin_mode=skin_mode)
+        original = skin_dir / '01_исходник.jpg'
+        skin = skin_dir / '03_выравнивание_и_сияние.jpg'
+        skin_report, reason = describe_skin(details, skin_mode, style, None)
+    except NoUsableFace as exc:
+        details = getattr(exc, 'diagnostics', None)
+        skin_report, reason = describe_skin(details, skin_mode, style, str(exc))
+        original = work / 'normalized.jpg'
+        normalized_jpeg(source, original, work)
+        skin = None
+    return original, skin, matte, (details or {}).get('landmarks'), skin_report, reason
+
+
+def apply_color(source, target, lut):
+    encode(source, target, lut, '-hald-clut')
+    with Image.open(source) as before, Image.open(target) as after:
+        if after.format != 'JPEG' or before.size != after.size or not after.info.get('icc_profile'):
+            raise ValueError('Цветовой этап не сохранил размер кадра или профиль sRGB.')
+        after.load()
+
+
+def process_frame(source, style, detector, work, output_dir, skin_mode='classic'):
+    frame = {'input': source.name, 'status': 'ok', 'result': None, 'reasons': [],
+             'preview': None, 'skin': None}
     name = f'{source.name}.jpg'
     relative = Path('готовые') / name
     try:
-        matte = work / 'person.pgm'
-        skin_dir = work / 'skin'
-        try:
-            render_skin(source, skin_dir, style['smooth'], style['sheen'],
-                        detector=detector, person_matte=matte)
-            colored_input = skin_dir / '03_выравнивание_и_сияние.jpg'
-        except NoUsableFace as exc:
-            frame['reasons'].append(str(exc))
-            colored_input = work / 'normalized.jpg'
-            normalized_jpeg(source, colored_input, work)
+        original, skin, matte, _, frame['skin'], reason = render_stages(
+            source, style, detector, work, skin_mode,
+        )
+        if reason:
+            frame['reasons'].append(reason)
         final = work / 'color.jpg'
-        encode(colored_input, final, style['lut'], '-hald-clut')
-        with Image.open(colored_input) as before, Image.open(final) as after:
-            if after.format != 'JPEG' or before.size != after.size or not after.info.get('icc_profile'):
-                raise ValueError('Цветовой этап не сохранил размер кадра или профиль sRGB.')
-            after.load()
+        apply_color(skin or original, final, style['lut'])
         # Moving within the output tree publishes only a completely encoded file.
         final.replace(output_dir / relative)
     except FRAME_ERRORS as exc:
@@ -182,24 +223,110 @@ def process_frame(source, style, detector, work, output_dir):
     return frame
 
 
-def run_batch(input_dir, output_dir, profile_path):
-    style = load_style(profile_path)
-    images = select_images(input_dir, output_dir, style['lut'])
-    report = {'style': style['name'], 'summary': dict.fromkeys(('ok', 'review', 'error'), 0), 'frames': []}
+def style_settings(style):
+    return {
+        'smooth': style['smooth'], 'sheen': style['sheen'],
+        'lut_sha256': sha256(style['lut'].read_bytes()).hexdigest(),
+    }
+
+
+def write_report(path, report):
+    path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+
+@contextmanager
+def prepared_detector():
     # Check the toolchain and load one detector before publishing results.
     run(magick_command()[0], '-version', capture_output=True)
     srgb_profile()
-    with tempfile.TemporaryDirectory(prefix='portrait-series-') as compiled, open_detector(Path(compiled)) as detector:
+    with tempfile.TemporaryDirectory(prefix='portrait-series-') as work, open_detector(Path(work)) as detector:
+        yield detector
+
+
+def run_batch(input_dir, output_dir, profile_path, *, skin_mode='classic'):
+    if skin_mode not in SKIN_MODES:
+        raise ValueError(f'Неизвестный режим кожи: {skin_mode}')
+    style = load_style(profile_path)
+    images = select_images(input_dir, output_dir, style['lut'])
+    report = {'style': style['name'], 'settings': {**style_settings(style), 'skin_mode': skin_mode},
+              'summary': dict.fromkeys(('ok', 'review', 'error'), 0), 'frames': []}
+    with prepared_detector() as detector:
         output_dir.mkdir(parents=True, exist_ok=False)
         (output_dir / 'готовые').mkdir()
         for source in images:
             with tempfile.TemporaryDirectory(prefix='.frame-', dir=output_dir) as temporary:
-                frame = process_frame(source, style, detector, Path(temporary), output_dir)
+                frame = process_frame(source, style, detector, Path(temporary), output_dir, skin_mode)
             report['frames'].append(frame)
             report['summary'][frame['status']] += 1
-    (output_dir / 'отчёт.json').write_text(
-        json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8',
-    )
+    write_report(output_dir / 'отчёт.json', report)
+    return report
+
+
+def run_sample(source, output_dir, profile_path, *, skin_mode='classic'):
+    if skin_mode not in (*SKIN_MODES, 'compare'):
+        raise ValueError(f'Неизвестный режим кожи: {skin_mode}')
+    style = load_style(profile_path)
+    if not source.is_file() or source.suffix.lower() not in SUPPORTS or source.resolve() == style['lut']:
+        raise ValueError(f'Выберите поддерживаемый исходный кадр, а не LUT: {source}')
+    if output_dir.exists() or output_dir.is_symlink():
+        raise ValueError(f'Папка результата уже существует: {output_dir}')
+    modes = SKIN_MODES if skin_mode == 'compare' else (skin_mode,)
+
+    with prepared_detector() as detector, tempfile.TemporaryDirectory(prefix='portrait-sample-') as tmp:
+        work = Path(tmp)
+        proof = work / 'proof'
+        stages_dir = proof / 'этапы'
+        stages_dir.mkdir(parents=True)
+        detected = None
+
+        def same_landmarks(thumb, matte):
+            nonlocal detected
+            if detected is None:
+                detected = detector(thumb, matte)
+            # The sample does not analyse background candidates.
+            return detected
+
+        original = stages_dir / '01_исходник.jpg'
+        skin_stages, color_stages = [], []
+        variants = []
+        landmarks = None
+        for mode in modes:
+            variant_dir = work / mode
+            variant_dir.mkdir()
+            base, skin, _, points, metrics, reason = render_stages(
+                source, style, same_landmarks, variant_dir, mode,
+            )
+            if not original.exists():
+                shutil.copyfile(base, original)
+            if points and points.get('face_count') == 1:
+                landmarks = points
+            skin_file = None
+            if skin is not None:
+                skin_file = stages_dir / f'кожа_{mode}.jpg'
+                shutil.copyfile(skin, skin_file)
+                skin_stages.append((f'Кожа · {mode}', skin_file))
+            # Both modes share the same fallback; don't show a fake skin comparison.
+            if skin is None and color_stages and variants[0]['skin']['status'] == 'skipped':
+                color = color_stages[0][1]
+            else:
+                color = stages_dir / f'цвет_{mode}.jpg'
+                apply_color(skin or base, color, style['lut'])
+                label = f'Цвет · {mode}' if skin is not None else 'Цвет · без ретуши кожи'
+                color_stages.append((label, color))
+            variants.append({
+                'skin': metrics,
+                'reason': reason,
+                'skin_path': skin_file.relative_to(proof).as_posix() if skin_file else None,
+                'color_path': color.relative_to(proof).as_posix(),
+            })
+        previews = save_preview([('Исходник', original), *skin_stages, *color_stages], proof, landmarks)
+        report = {
+            'input': source.name, 'style': style['name'], 'settings': style_settings(style),
+            'original': original.relative_to(proof).as_posix(),
+            'variants': variants, 'previews': previews,
+        }
+        write_report(proof / 'отчёт.json', report)
+        shutil.copytree(proof, output_dir)
     return report
 
 
@@ -216,13 +343,26 @@ def main(argv=None):
     execute.add_argument('input_dir', type=Path)
     execute.add_argument('output_dir', type=Path)
     execute.add_argument('--style', type=Path, required=True)
+    execute.add_argument('--skin-mode', choices=SKIN_MODES, default='classic',
+                         help='classic — прежняя ретушь; texture — эксперимент')
+    sample = actions.add_parser('sample', help='Проба на одном кадре: исходник, кожа, цвет и кропы 100%')
+    sample.add_argument('source', type=Path)
+    sample.add_argument('output_dir', type=Path)
+    sample.add_argument('--style', type=Path, required=True)
+    sample.add_argument('--skin-mode', choices=(*SKIN_MODES, 'compare'), default='classic',
+                        help='compare — оба способа ретуши с одним LUT')
     args = parser.parse_args(argv)
     try:
         if args.action == 'style':
             write_style(args.lut, args.profile, name=args.name, smooth=args.smooth, sheen=args.sheen)
             print(f'Стиль сохранён: {args.profile}')
             return 0
-        report = run_batch(args.input_dir, args.output_dir, args.style)
+        if args.action == 'sample':
+            report = run_sample(args.source, args.output_dir, args.style, skin_mode=args.skin_mode)
+            print(f'Проба: {args.output_dir / report["previews"]["overall"]}')
+            print(f'Отчёт: {args.output_dir / "отчёт.json"}')
+            return 0
+        report = run_batch(args.input_dir, args.output_dir, args.style, skin_mode=args.skin_mode)
     except FRAME_ERRORS as exc:
         print(error_detail(exc), file=sys.stderr)
         return 2
